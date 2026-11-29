@@ -229,8 +229,8 @@ broadband click at ~0.4 s and ~4.5 s.
 
 | Clock estimate | Mean error | Max error |
 |---|---|---|
-| Offset | 0.31 ms | 1.34 ms |
-| Drift | 89 ppm | 342 ppm |
+| Offset | 0.31 ms | 1.35 ms |
+| Drift | 89 ppm | 341 ppm |
 
 ![Verdict accuracy vs. clock offset](docs/images/clock_sweep.png)
 
