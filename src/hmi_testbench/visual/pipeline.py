@@ -10,6 +10,7 @@ from hmi_testbench.events import Event
 from hmi_testbench.spec import LAYOUT, DisplayLayout
 from hmi_testbench.visual.events import frames_to_events
 from hmi_testbench.visual.ocr import TextReader
+from hmi_testbench.visual.rectify import Rectifier
 from hmi_testbench.visual.symbols import SymbolMatch, SymbolMatcher, brightness
 
 
@@ -30,6 +31,7 @@ class VisualResult:
     symbol_events: list[Event] = field(default_factory=list)
     text_events: list[Event] = field(default_factory=list)
     ocr_calls: int = 0
+    marker_detections: int = 0  # fiducial detections used for the homography (0 = not rectified)
 
 
 class _ChangeGate:
@@ -60,9 +62,10 @@ class VisualAnalyzer:
         reader: TextReader,
         layout: DisplayLayout = LAYOUT,
         min_frames: int = 2,
-        change_pixel_delta: int = 40,
+        change_pixel_delta: int = 50,
         change_min_fraction: float = 0.002,
         flash_brightness: float = 80.0,
+        rectify: bool = True,
     ):
         self.matcher = matcher
         self.reader = reader
@@ -70,6 +73,7 @@ class VisualAnalyzer:
         self.min_frames = min_frames
         self._gate_args = (change_pixel_delta, change_min_fraction)
         self.flash_brightness = flash_brightness
+        self.rectify = rectify
 
     def analyze(self, video_path: Path) -> VisualResult:
         cap = cv2.VideoCapture(str(video_path))
@@ -78,6 +82,7 @@ class VisualAnalyzer:
         fps = cap.get(cv2.CAP_PROP_FPS)
         match_symbol = _ChangeGate(self.matcher.match, *self._gate_args)
         read_text = _ChangeGate(self.reader.read, *self._gate_args)
+        rectifier = Rectifier(self.layout) if self.rectify else None
         result = VisualResult(fps=fps)
         try:
             index = 0
@@ -86,6 +91,8 @@ class VisualAnalyzer:
                 if not ok:
                     break
                 level = float(brightness(frame).mean())
+                if rectifier is not None:
+                    frame = rectifier(frame)
                 if level > self.flash_brightness:  # sync flash washes out the display
                     symbol, text, text_score = SymbolMatch(None, 0.0), "", 1.0
                 else:
@@ -96,6 +103,7 @@ class VisualAnalyzer:
         finally:
             cap.release()
         result.ocr_calls = read_text.calls
+        result.marker_detections = rectifier.detections if rectifier else 0
         result.symbol_events = frames_to_events(
             [f.symbol.label for f in result.frames], [f.symbol.score for f in result.frames], fps, "symbol", self.min_frames
         )

@@ -3,6 +3,7 @@
 import re
 from difflib import SequenceMatcher
 
+import cv2
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
 
@@ -39,24 +40,44 @@ def text_contains(observed: str, expected: str, min_ratio: float = 0.85) -> bool
 
 
 class TextReader:
-    """Localises the bright text line inside the message ROI and runs the
-    RapidOCR recogniser on the tight crop (detection stage skipped)."""
+    """Localises the text line inside the message ROI and runs the RapidOCR
+    recogniser on the tight crop (detection stage skipped).
 
-    def __init__(self, bright_threshold: int = 100, min_pixels: int = 30, pad: int = 6):
-        self.bright_threshold = bright_threshold
+    Localisation: a white top-hat keeps thin bright strokes and removes smooth
+    brightness such as glare or exposure gradients; strokes are merged
+    horizontally into line blobs and the blob with the most stroke pixels is the
+    message line (isolated specks from moire or noise are ignored)."""
+
+    def __init__(self, stroke_threshold: int = 50, min_pixels: int = 60, min_width: int = 24, pad: int = 6):
+        self.stroke_threshold = stroke_threshold
         self.min_pixels = min_pixels
+        self.min_width = min_width
         self.pad = pad
         self._engine = RapidOCR()
+        self._tophat_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+        self._line_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 5))
+
+    def _text_line(self, roi_bgr: np.ndarray) -> tuple[int, int, int, int] | None:
+        """(x, y, w, h) of the message line in ROI pixels, or None if there is no text."""
+        strokes = cv2.morphologyEx(brightness(roi_bgr), cv2.MORPH_TOPHAT, self._tophat_kernel) > self.stroke_threshold
+        lines = cv2.dilate(strokes.astype(np.uint8), self._line_kernel)
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(lines)
+        if count < 2:
+            return None
+        stroke_pixels = np.bincount(labels[strokes], minlength=count)[1:]
+        best = 1 + int(np.argmax(stroke_pixels))
+        x, y, w, h, _ = stats[best]
+        if stroke_pixels[best - 1] < self.min_pixels or w < self.min_width:
+            return None
+        return x, y, w, h
 
     def read(self, roi_bgr: np.ndarray) -> tuple[str, float]:
-        ys, xs = np.nonzero(brightness(roi_bgr) > self.bright_threshold)
-        if len(xs) < self.min_pixels:
+        line = self._text_line(roi_bgr)
+        if line is None:
             return "", 1.0
-        h, w = roi_bgr.shape[:2]
-        crop = roi_bgr[
-            max(ys.min() - self.pad, 0) : min(ys.max() + self.pad, h),
-            max(xs.min() - self.pad, 0) : min(xs.max() + self.pad, w),
-        ]
+        x, y, w, h = line
+        rh, rw = roi_bgr.shape[:2]
+        crop = roi_bgr[max(y - self.pad, 0) : min(y + h + self.pad, rh), max(x - self.pad, 0) : min(x + w + self.pad, rw)]
         result, _ = self._engine(np.ascontiguousarray(crop), use_det=False, use_cls=False, use_rec=True)
         if not result:
             return "", 0.0

@@ -6,6 +6,9 @@ In a real project this information comes from the HMI specification
 
 from dataclasses import dataclass
 
+import cv2
+import numpy as np
+
 FPS = 25
 SAMPLE_RATE = 16_000
 FRAME_SIZE = (640, 360)  # width, height
@@ -76,8 +79,27 @@ class DisplayLayout:
     symbol_size: int = 72
     symbol_roi: Roi = Roi(220, 50, 200, 200)
     text_center: tuple[int, int] = (320, 300)
-    text_roi: Roi = Roi(40, 272, 560, 56)
+    text_roi: Roi = Roi(80, 272, 480, 56)
     font_px: int = 26
+    marker_size: int = 42  # ArUco 4x4 fiducials (ids 0-3: TL, TR, BR, BL)
+    marker_quiet_zone: int = 6  # white border around each marker
+    marker_inset: int = 20  # ArUco rejects markers closer than ~24 px to the image edge
+
+    def marker_origins(self) -> dict[int, tuple[int, int]]:
+        """Top-left pixel of each fiducial marker."""
+        near = self.marker_inset + self.marker_quiet_zone
+        far_x = FRAME_SIZE[0] - near - self.marker_size
+        far_y = FRAME_SIZE[1] - near - self.marker_size
+        return {0: (near, near), 1: (far_x, near), 2: (far_x, far_y), 3: (near, far_y)}
+
+    def marker_corners(self) -> dict[int, np.ndarray]:
+        """Marker corners in display pixels, in ArUco order (TL, TR, BR, BL)."""
+        s = self.marker_size - 1
+        return {
+            i: np.array([(x, y), (x + s, y), (x + s, y + s), (x, y + s)], np.float32)
+            for i, (x, y) in self.marker_origins().items()
+        }
 
 
 LAYOUT = DisplayLayout()
+MARKER_DICT = cv2.aruco.DICT_4X4_50

@@ -60,12 +60,12 @@ class ScenarioOutcome:
         return self.verdict_correct and self.failed_checks == set(self.truth["expected_failed_checks"])
 
 
-def default_visual_analyzer() -> VisualAnalyzer:
-    return VisualAnalyzer(SymbolMatcher(reference_templates(LAYOUT.symbol_size)), TextReader())
+def default_visual_analyzer(rectify: bool = True) -> VisualAnalyzer:
+    return VisualAnalyzer(SymbolMatcher(reference_templates(LAYOUT.symbol_size)), TextReader(), rectify=rectify)
 
 
 def scenario_plan(
-    n: int, seed: int, max_clock_offset_ms: float = 0.0, max_clock_drift_ppm: float = 0.0
+    n: int, seed: int, max_clock_offset_ms: float = 0.0, max_clock_drift_ppm: float = 0.0, camera_severity: int = 0
 ) -> list[ScenarioConfig]:
     """``n`` randomised scenarios; every block of len(warnings) x len(faults)
     scenarios covers the full warning/fault matrix in shuffled order."""
@@ -78,7 +78,9 @@ def scenario_plan(
                 break
             warning, fault = combos[idx]
             plan.append(
-                random_config(f"S{len(plan) + 1:03d}", warning, fault, rng, max_clock_offset_ms, max_clock_drift_ppm)
+                random_config(
+                    f"S{len(plan) + 1:03d}", warning, fault, rng, max_clock_offset_ms, max_clock_drift_ppm, camera_severity
+                )
             )
     return plan
 

@@ -11,6 +11,7 @@ import soundfile as sf
 
 from hmi_testbench.av_clock import ClockModel
 from hmi_testbench.data_gen.audio import cabin_noise, mix_at, synth_chime, synth_click
+from hmi_testbench.data_gen.camera import random_camera, capture
 from hmi_testbench.data_gen.display import ClusterRenderer, FrameState
 from hmi_testbench.spec import CHIMES, FPS, FRAME_SIZE, SAMPLE_RATE, WARNINGS
 
@@ -45,6 +46,7 @@ class ScenarioConfig:
     sync_s: tuple[float, float] = (0.4, 4.5)  # start/end flash + click, video timeline
     clock_offset_ms: float = 0.0  # audio clock vs video clock
     clock_drift_ppm: float = 0.0
+    camera_severity: int = 0  # 0 = ideal camera, 1-3 = increasingly degraded capture
     seed: int = 0
 
     def __post_init__(self):
@@ -98,6 +100,7 @@ def random_config(
     rng: np.random.Generator,
     max_clock_offset_ms: float = 0.0,
     max_clock_drift_ppm: float = 0.0,
+    camera_severity: int = 0,
 ) -> ScenarioConfig:
     """Randomise timing, latency, symbol geometry, noise level and A/V clock error."""
     expected_chime = WARNINGS[warning].chime
@@ -121,6 +124,7 @@ def random_config(
         sync_s=(round(0.4 + float(rng.uniform(0, 1 / FPS)), 4), round(4.5 + float(rng.uniform(0, 1 / FPS)), 4)),
         clock_offset_ms=round(float(rng.uniform(-max_clock_offset_ms, max_clock_offset_ms)), 1),
         clock_drift_ppm=round(float(rng.uniform(-max_clock_drift_ppm, max_clock_drift_ppm)), 1),
+        camera_severity=camera_severity,
         seed=int(rng.integers(0, 2**31 - 1)),
     )
 
@@ -168,6 +172,7 @@ def _flash_fraction(cfg: ScenarioConfig, frame: int) -> float:
 
 def _write_video(cfg: ScenarioConfig, path: Path, rng: np.random.Generator) -> None:
     renderer = ClusterRenderer()
+    camera = random_camera(cfg.camera_severity, rng)
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), FPS, FRAME_SIZE)
     if not writer.isOpened():
         raise RuntimeError(f"cannot open video writer for {path}")
@@ -186,7 +191,7 @@ def _write_video(cfg: ScenarioConfig, path: Path, rng: np.random.Generator) -> N
                 text=cfg.text_shown if active else None,
                 flash=_flash_fraction(cfg, i),
             )
-            writer.write(renderer.render(state, rng))
+            writer.write(capture(renderer.render(state, rng), camera, rng))
     finally:
         writer.release()
 

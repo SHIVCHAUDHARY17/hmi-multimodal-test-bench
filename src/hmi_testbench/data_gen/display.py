@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from hmi_testbench.data_gen.symbols import draw_symbol
-from hmi_testbench.spec import FRAME_SIZE, LAYOUT, DisplayLayout
+from hmi_testbench.spec import FRAME_SIZE, LAYOUT, MARKER_DICT, DisplayLayout
 
 FONT_PATH = Path(matplotlib.get_data_path()) / "fonts" / "ttf" / "DejaVuSans.ttf"
 _BG = (14, 12, 10)
@@ -55,7 +55,18 @@ class ClusterRenderer:
                 cv2.line(img, inner, outer, _GAUGE, 2, cv2.LINE_AA)
         cv2.putText(img, "km/h", (110, 215), cv2.FONT_HERSHEY_SIMPLEX, 0.5, _GAUGE, 1, cv2.LINE_AA)
         cv2.putText(img, "x1000/min", (470, 215), cv2.FONT_HERSHEY_SIMPLEX, 0.45, _GAUGE, 1, cv2.LINE_AA)
+        self._draw_fiducials(img)
         return img
+
+    def _draw_fiducials(self, img: np.ndarray) -> None:
+        """ArUco markers in the display corners so the bench can rectify the camera view."""
+        lay, aruco = self.layout, cv2.aruco
+        dictionary = aruco.getPredefinedDictionary(MARKER_DICT)
+        q = lay.marker_quiet_zone
+        for marker_id, (x, y) in lay.marker_origins().items():
+            cv2.rectangle(img, (x - q, y - q), (x + lay.marker_size + q - 1, y + lay.marker_size + q - 1), (255, 255, 255), -1)
+            marker = aruco.generateImageMarker(dictionary, marker_id, lay.marker_size)
+            img[y : y + lay.marker_size, x : x + lay.marker_size] = marker[..., None]
 
     def _draw_text(self, img: np.ndarray, text: str) -> np.ndarray:
         pil = Image.fromarray(img[:, :, ::-1])

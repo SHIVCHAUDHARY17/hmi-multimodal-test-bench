@@ -35,13 +35,16 @@ raw video and audio to a verdict.
 ```mermaid
 flowchart LR
     subgraph GEN["data_gen (simulated HMI / HiL)"]
-        S[Scenario plan<br/>warning x fault, randomised] --> V[Cluster renderer + sync flashes<br/>MP4 25 fps, camera clock]
+        S[Scenario plan<br/>warning x fault, randomised] --> DSP[Cluster renderer<br/>fiducials + sync flashes]
+        DSP --> CAM[camera model<br/>perspective, blur, glare,<br/>exposure, noise, moire]
+        CAM --> V[MP4 25 fps<br/>camera clock]
         S --> A[Chime + cabin noise + sync clicks<br/>WAV 16 kHz, offset + drifting audio clock]
         S --> GT[(ground truth JSON)]
     end
     subgraph BENCH["test bench (sees only MP4 + WAV)"]
-        V --> SYM[visual.symbols<br/>template matching]
-        V --> OCR[visual.ocr<br/>RapidOCR on message ROI]
+        V --> RECT[visual.rectify<br/>ArUco fiducials -> homography]
+        RECT --> SYM[visual.symbols<br/>template matching]
+        RECT --> OCR[visual.ocr<br/>top-hat line localisation<br/>+ RapidOCR]
         SYM --> VE[visual events<br/>onset / offset]
         OCR --> VE
         A --> AC[acoustic.detector<br/>band energy + onsets<br/>rule classifier]
@@ -64,11 +67,11 @@ flowchart LR
 | Module | Responsibility |
 |---|---|
 | `spec.py` | HMI spec shared by simulator and bench: warning catalogue, tone catalogue, display layout/ROIs |
-| `data_gen/` | drawn pictograms (brake, oil, seatbelt, battery; generic, no brand logos), cluster frames with German messages, chimes over cabin noise, fault injection, ground-truth JSON |
-| `visual/` | brightness-channel template matching over 7 scales with confidence threshold; text line localisation + RapidOCR recogniser; change-gated detection (OCR re-runs only when the ROI changes); debounced per-frame → event conversion |
+| `data_gen/` | drawn pictograms (brake, oil, seatbelt, battery; generic, no brand logos), cluster frames with German messages and corner fiducials, bench-camera degradation model (`camera.py`, severities 0-3), chimes over cabin noise, fault injection, ground-truth JSON |
+| `visual/` | fiducial-based rectification (`rectify.py`: ArUco corners -> RANSAC homography, averaged and locked for a rigid camera); brightness-channel template matching over 7 scales with confidence threshold; text line localisation + RapidOCR recogniser; change-gated detection (OCR re-runs only when the ROI changes); debounced per-frame → event conversion |
 | `acoustic/` | STFT energy in 400–3000 Hz above the noise floor → tonal segments; librosa spectral-flux onsets confirm a sharp attack; -3 dB onset refinement; classification by dominant frequency, pulse count and pulse length |
 | `acoustic/cnn.py`, `features.py`, `augment.py`, `ml/` | optional learned chime classifier: log-mel CNN trained in PyTorch on augmented synthetic chimes (`ml/train_chime_cnn.py`), shipped as ONNX and run with onnxruntime; relabels the events found by the DSP detector |
-| `benchmarks/` | robustness benchmarks behind `python -m hmi_testbench bench clock\|chime` |
+| `benchmarks/` | robustness benchmarks behind `python -m hmi_testbench bench clock\|chime\|camera` |
 | `av_clock.py` | camera/microphone clock alignment: sub-frame flash onsets and sample-accurate click onsets at start and end of each recording give offset + drift; acoustic events are mapped to the video timeline before latency checks |
 | `sync.py` | one-to-one pairing of visual and acoustic onsets, latency, tolerance |
 | `requirements.py` | YAML requirement catalogue; each requirement = 4 independent checks (symbol, text, chime, latency) → PASS/FAIL + reason |
@@ -122,13 +125,14 @@ python -m venv .venv
 Options: `--requirements`, `--data-dir` (default `data/scenarios`), `--report-dir`
 (default `reports`), `--no-plots`, `--max-clock-offset-ms` / `--max-clock-drift-ppm`
 (simulated camera/microphone clock error, default ±300 ms / ±500 ppm) and
-`--no-calibration`, `--classifier rule|cnn`.
+`--no-calibration`, `--classifier rule|cnn`, `--camera-severity 0..3` and `--no-rectify`.
 
 Robustness benchmarks (write Markdown + PNG to `reports/bench/`):
 
 ```powershell
 .venv\Scripts\python -m hmi_testbench bench clock     # A/V clock offset/drift sweep
 .venv\Scripts\python -m hmi_testbench bench chime     # rule-based vs CNN chime classifier
+.venv\Scripts\python -m hmi_testbench bench camera    # symbol/OCR accuracy vs camera degradation
 ```
 
 Retraining the chime CNN (optional, CPU-only PyTorch, about 2 min):
@@ -301,18 +305,77 @@ Where each one wins:
   second opinion, with an open-set or spec-distance check (e.g. measured pitch vs.
   catalogue) in front of any learned label.
 
+### 3. Realistic camera capture and display rectification
+
+Up to here the bench analysed the rendered display directly. A real bench films it.
+`data_gen/camera.py` now adds, in physical order:
+
+1. perspective placement (camera not frontal, display not filling the image),
+2. moiré between the display and sensor grids,
+3. a glare spot from the cover glass,
+4. Gaussian and motion blur,
+5. auto-exposure gain with frame-to-frame flicker,
+6. sensor noise.
+
+There are four severity levels (0 = ideal … 3 = severe). The display now carries four
+ArUco fiducials in its corners. `visual/rectify.py` detects them, fits a RANSAC
+homography over all 16 corners, averages the first 10 good estimates (the camera is
+rigid) and warps every frame back into display coordinates before symbol matching and
+OCR.
+
+Rectification alone was not enough: the old OCR localisation (bright pixels > 100) took
+glare and moiré for text. The message line is now found with a white top-hat transform
+(keeps thin strokes, removes smooth glare), horizontal dilation and the largest
+connected component.
+
+![Camera views per severity, raw and rectified](docs/images/camera_views.jpg)
+
+`python -m hmi_testbench bench camera`: 12 scenarios per severity (all four warnings),
+each analysed on the raw camera image and after rectification:
+
+| Severity | Symbol event correct (raw / rectified) | OCR exact message (raw / rectified) | Requirement text check passes (raw / rectified) |
+|---|---|---|---|
+| 0 ideal | 100 % / 100 % | 100 % / 100 % | 100 % / 100 % |
+| 1 mild | 100 % / 100 % | 33 % / **100 %** | 100 % / 100 % |
+| 2 moderate | 100 % / 100 % | 0 % / **58 %** | 50 % / **100 %** |
+| 3 severe | 75 % / 75 % | 0 % / 0 % | 8 % / 8 % |
+
+![Message accuracy vs camera severity](docs/images/camera_severity.png)
+
+What the numbers say:
+
+- **Symbols barely need rectification at these levels.** Multi-scale template matching
+  inside a generous ROI absorbs the perspective shift. Per-frame symbol accuracy is
+  100 % up to severity 2 in both modes.
+- **OCR needs it.** Without rectification the fixed message ROI clips the text and
+  picks up parts of a fiducial, which OCR reads as stray glyphs. With rectification
+  the requirement's text check passes in every scenario up to severity 2. Exact
+  character accuracy drops at severity 2 (blur turns "i" into "l"), and the fuzzy
+  `text_contains` check absorbs that.
+- **Severity 3 is beyond this setup.** 5 px motion blur on 35 px markers defeats ArUco
+  detection (in a parameter study, removing only the motion blur restored detection
+  of 67 of 80 markers), so no rectification happens. The heavy blur and glare then
+  break OCR and a quarter of the symbol detections. A real bench would need a
+  shorter exposure, larger fiducials or a vibration-damped mount; the benchmark shows
+  where that line is.
+
 ## Limitations
 
-- **Synthetic data is easy data.** Frames are rendered at a fixed layout with mild
-  noise and MP4 compression. There is no camera perspective, moiré, glare, exposure
-  flicker or rolling shutter, and the audio has no room acoustics or speech. The 100 %
-  figures show that the *pipeline and the verdict logic* are correct; they say little
-  about robustness on a real bench.
+- **Still synthetic data.** The camera model (perspective, blur, glare, exposure,
+  noise, moiré), the clock model (offset + linear drift) and the acoustic augmentation
+  (reverb, speaker EQ, noise) are simple parametric stand-ins. Real benches add
+  rolling shutter, PWM backlight flicker, display latency jitter, lens distortion,
+  speech and music in the cabin, and non-linear clock wander. Every number here was
+  measured against the generator's own ground truth, so it shows that the pipeline and
+  verdict logic work and which effects break which stage. It does not predict accuracy
+  on a physical bench.
 - **Templates come from the same drawing code as the display.** A real bench would use
   reference images from the HMI spec and would have to handle anti-aliasing,
   dimming and colour shifts of the actual panel.
-- **ROIs are fixed** (camera calibration assumed). Dynamic layouts or pop-up
-  positions would need a detector stage.
+- **ROIs are fixed in display coordinates.** The fiducials handle the camera pose,
+  but dynamic layouts or pop-up positions would need a detector stage. Rectification
+  assumes a rigid camera (the homography is locked after 10 frames) and fails under
+  strong motion blur.
 - **OCR without umlauts.** The stock RapidOCR recogniser reads "ü" as "u", so text is
   compared after umlaut folding with a fuzzy threshold. That cannot tell
   "Öl" from "Ol".
@@ -320,18 +383,19 @@ Where each one wins:
   in-band noise. The CNN is closed-set (it accepts mistuned tones) and was trained and
   tested on the same synthetic generator family. Overlapping chimes, music and speech
   are not modelled for either.
-- **Timing resolution:** the visual onset is quantised to the frame period (40 ms at
-  25 fps). In the synthetic data symbols switch exactly on frame boundaries, which a
-  real display/camera pair does not guarantee.
+- **Timing resolution:** symbol/text onsets are quantised to the frame period (40 ms
+  at 25 fps). In the synthetic data they switch exactly on frame boundaries, which a
+  real display/camera pair does not guarantee. Only the sync flash is timed with
+  sub-frame resolution, and that relies on an idealised global-shutter exposure model.
 - One warning per scenario. No warning priority or arbitration between
   simultaneous warnings.
 
 ## Next steps
 
 - **Trained CNN for symbols**: a small classifier (e.g. MobileNet/ResNet-18
-  fine-tuned on bench captures with augmentation) instead of template matching, to
-  cope with perspective, glare and panel colour shifts; keep template matching as
-  a cross-check.
+  fine-tuned on bench captures, using the camera model as augmentation) for the
+  severity-3 regime where template matching degrades. Keep template matching as a
+  cross-check.
 - **Chime CNN on real recordings**: fine-tune on recorded cabin audio with
   speech/music/road noise, add an open-set reject option (e.g. spec-distance check
   on the measured pitch, or an "other tone" class) so mistuned tones still FAIL, and
@@ -339,7 +403,8 @@ Where each one wins:
 - **ECU-TEST integration** via its Python API: wrap `analyze_scenario` as a
   test-step utility so stimuli (CAN/LIN signals) come from the ECU-TEST package and
   the PASS/FAIL checks are written into the ECU-TEST report / test management.
-- **Real HiL capture**: a hardware-synchronised camera (≥ 60 fps) and measurement
-  microphone with a common timestamp source, plus a calibration step for ROIs and
-  audio latency, and a real-time mode that evaluates during the stimulus.
+- **Real HiL capture**: a hardware-triggered camera (≥ 60 fps, short exposure) and a
+  measurement microphone. Ideally they share a timestamp source; otherwise use
+  periodic sync markers so drift can be measured over long recordings. Add a
+  real-time mode that evaluates during the stimulus.
 - Warning arbitration requirements (priority, sequencing, repetition, mute).
