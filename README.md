@@ -115,8 +115,8 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python -m pip install -e . --no-deps
 
-# generate + evaluate 240 randomised scenarios, write reports/report.{md,html} and reports/plots/*.png
-.venv\Scripts\python -m hmi_testbench run --scenarios 240 --seed 42
+# generate + evaluate 48 randomised scenarios, write reports/report.{md,html} and reports/plots/*.png
+.venv\Scripts\python -m hmi_testbench run --scenarios 48 --seed 42 --camera-severity 1
 
 # tests (unit + end-to-end fault injection)
 .venv\Scripts\python -m pytest -q
@@ -145,42 +145,51 @@ with ground truth, so the command can gate CI.
 
 ## Results
 
-Endurance run from `python -m hmi_testbench run --scenarios 240 --seed 42`: 10 blocks of
-24 scenarios. Each block covers all 4 warnings x 6 fault conditions with randomised onset,
-display duration, chime latency, symbol scale (±15 %) and position (±12 px), and cabin-noise
-level. Windows laptop CPU, no GPU.
+Campaign from `python -m hmi_testbench run --scenarios 48 --seed 42 --camera-severity 1`:
+2 blocks of 24 scenarios. Each block covers all 4 warnings × 6 fault conditions with
+randomised onset, display duration, chime latency, symbol scale (±15 %) and position
+(±12 px), and cabin-noise level, plus real-bench effects:
+
+- a random audio/video clock offset (±300 ms) and drift (±500 ppm), corrected by sync-marker calibration;
+- a mildly degraded camera (severity 1), corrected by fiducial rectification.
+
+Rule-based chime classifier. Windows laptop CPU, no GPU.
 
 | Metric | Result |
 |---|---|
-| Verdict agreement with ground truth | **100 % (240/240)** |
-| Diagnosis agreement (exact set of failing checks) | **100 % (240/240)** |
-| Missed faults (false PASS) / false alarms (false FAIL) | 0 / 0 |
-| Symbol recognition (shown / correctly absent) | 200/200 / 40/40 |
+| Verdict agreement with ground truth | **100 % (48/48)** |
+| Diagnosis agreement (exact set of failing checks) | **100 % (48/48)** |
+| Missed faults (false PASS) / false alarms (false FAIL) / errors | 0 / 0 / 0 |
+| Symbol recognition (shown / correctly absent) | 40/40 / 8/8 |
 | Symbol onset error | 0 ms (frame-exact) |
-| OCR exact message match (umlaut-folded) | 240/240, 3.0 OCR calls per scenario |
-| Chime classification (played / correctly absent) | 200/200 / 40/40 |
-| Chime onset error (mean / max) | 2.6 / 3.0 ms |
-| Latency measurement error vs truth (mean / max) | 2.6 / 3.0 ms |
-| Analysis time per scenario (video + audio + evaluation) | 0.4 s mean, 1.7 s max (first scenario loads the OCR model) |
-| Total wall time incl. generation and plots | 620 s |
+| OCR exact message match (umlaut-folded) | 48/48, 3.4 OCR calls per scenario |
+| Chime classification (played / correctly absent) | 40/40 / 8/8 |
+| Chime onset error after clock correction (mean / max) | 2.5 / 3.9 ms |
+| Latency measurement error vs truth (mean / max) | 2.4 / 3.4 ms |
+| A/V clock offset estimate error (mean / max) | 0.64 / 1.87 ms |
+| A/V clock drift estimate error (mean / max) | 193 / 621 ppm (coarse over a 4 s marker span, see below) |
+| Analysis time per scenario (rectification + video + audio + evaluation) | 1.3 s mean, 3.2 s max (first scenario loads the OCR model) |
+| Total wall time incl. generation and plots | 358 s |
 
 | Injected fault | Scenarios | Correct verdict | Correct diagnosis |
 |---|---|---|---|
-| none | 40 | 40/40 PASS | 40/40 |
-| missing_chime | 40 | 40/40 FAIL | 40/40 (chime, latency) |
-| wrong_chime | 40 | 40/40 FAIL | 40/40 (chime) |
-| delayed_chime | 40 | 40/40 FAIL | 40/40 (latency) |
-| wrong_text | 40 | 40/40 FAIL | 40/40 (text) |
-| missing_symbol | 40 | 40/40 FAIL | 40/40 (symbol, latency) |
+| none | 8 | 8/8 PASS | 8/8 |
+| missing_chime | 8 | 8/8 FAIL | 8/8 (chime, latency) |
+| wrong_chime | 8 | 8/8 FAIL | 8/8 (chime) |
+| delayed_chime | 8 | 8/8 FAIL | 8/8 (latency) |
+| wrong_text | 8 | 8/8 FAIL | 8/8 (text) |
+| missing_symbol | 8 | 8/8 FAIL | 8/8 (symbol, latency) |
 
-Measured latency without a delay fault: mean 84.7 ms, P95 143.8 ms, max 151.5 ms
-(limit 200 ms). With the `delayed_chime` fault: 404–800 ms, so every delayed chime
+Measured latency without a delay fault: mean 78.5 ms, P95 146.8 ms, max 151.8 ms
+(limit 200 ms). With the `delayed_chime` fault: 404–782 ms, so every delayed chime
 was flagged.
 
-Example report row and timeline plot (waveform, spectrogram with detected pulses,
-detected symbol/message/chime events vs. ground-truth outlines, measured latency):
+Example report row and timeline plot. It shows the waveform and spectrogram mapped
+onto the video timeline (sync clicks visible at about 0.4 s and 4.5 s), the detected
+pulses, detected symbol/message/chime events vs. ground-truth outlines, and the
+measured latency:
 
-> `S011 | brake_fluid_low | delayed_chime | REQ-BRAKE-01 | FAIL | latency: 577 ms exceeds ±200 ms`
+> `S011 | brake_fluid_low | delayed_chime | REQ-BRAKE-01 | FAIL | latency: 763 ms exceeds ±200 ms`
 
 ![Example timeline: delayed chime caught by REQ-BRAKE-01](docs/images/example_timeline.png)
 
