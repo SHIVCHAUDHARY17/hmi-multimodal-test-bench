@@ -55,8 +55,6 @@ class AcousticResult:
     freqs: np.ndarray
     spectrogram_db: np.ndarray
     band_db: np.ndarray
-    noise_floor_db: float
-    onset_times: np.ndarray
     pulses: list[Pulse] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
 
@@ -164,8 +162,6 @@ def analyze_audio(
         freqs=freqs,
         spectrogram_db=librosa.power_to_db(power, ref=np.max),
         band_db=band_db,
-        noise_floor_db=noise_floor,
-        onset_times=onset_times,
         pulses=pulses,
         events=events,
     )

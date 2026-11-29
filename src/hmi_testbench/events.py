@@ -11,7 +11,3 @@ class Event:
     offset_s: float
     confidence: float
     details: dict = field(default_factory=dict, compare=False)
-
-    @property
-    def duration_s(self) -> float:
-        return self.offset_s - self.onset_s
