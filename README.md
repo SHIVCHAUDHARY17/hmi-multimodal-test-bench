@@ -124,8 +124,10 @@ python -m venv .venv
 
 Options: `--requirements`, `--data-dir` (default `data/scenarios`), `--report-dir`
 (default `reports`), `--no-plots`, `--max-clock-offset-ms` / `--max-clock-drift-ppm`
-(simulated camera/microphone clock error, default ±300 ms / ±500 ppm) and
+(simulated camera/microphone clock error, default ±300 ms / ±500 ppm),
 `--no-calibration`, `--classifier rule|cnn`, `--camera-severity 0..3` and `--no-rectify`.
+The exit code is non-zero if any verdict disagrees with ground truth, so the command
+can gate CI.
 
 Robustness benchmarks (write Markdown + PNG to `reports/bench/`):
 
@@ -140,8 +142,7 @@ Retraining the chime CNN (optional, CPU-only PyTorch, about 2 min):
 ```powershell
 .venv\Scripts\python -m pip install -r requirements-ml.txt
 .venv\Scripts\python -m hmi_testbench.ml.train_chime_cnn   # writes src/hmi_testbench/acoustic/models/chime_cnn.{onnx,json,pt}
-``` The exit code is non-zero if any verdict disagrees
-with ground truth, so the command can gate CI.
+```
 
 ## Results
 
