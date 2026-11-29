@@ -1,0 +1,41 @@
+# HMI warning requirements verified by the test bench.
+#
+# trigger         stimulus applied on the bench (e.g. a CAN signal); a requirement
+#                 is evaluated for every scenario that applies its trigger
+# symbol          pictogram that must be displayed
+# text_contains   substring the display message must contain (umlaut/case tolerant)
+# chime           tone from the HMI tone catalogue that must sound
+# max_latency_ms  allowed |chime onset - symbol onset|
+
+requirements:
+  - id: REQ-BRAKE-01
+    title: Low brake fluid warning (symbol, message, double high chime, sync)
+    trigger: brake_fluid_low
+    symbol: brake
+    text_contains: Bremsflüssigkeit
+    chime: double_high
+    max_latency_ms: 200
+
+  - id: REQ-OIL-01
+    title: Low oil pressure warning (symbol, message, long low chime, sync)
+    trigger: oil_pressure_low
+    symbol: oil
+    text_contains: Öldruck
+    chime: single_low
+    max_latency_ms: 200
+
+  - id: REQ-BELT-01
+    title: Seatbelt reminder (symbol, message, triple chime, sync)
+    trigger: seatbelt_unfastened
+    symbol: seatbelt
+    text_contains: anschnallen
+    chime: triple_mid
+    max_latency_ms: 200
+
+  - id: REQ-BATT-01
+    title: Battery not charging warning (symbol, message, double low chime, sync)
+    trigger: battery_not_charging
+    symbol: battery
+    text_contains: Batterie
+    chime: double_low
+    max_latency_ms: 200
