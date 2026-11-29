@@ -83,11 +83,11 @@ def compute_metrics(outcomes: list[ScenarioOutcome]) -> dict:
 
     played = [o for o in ok if o.truth["chime"]["type"]]
     silent = [o for o in ok if not o.truth["chime"]["type"]]
-    chime_correct = [o for o in played if [e.label for e in o.acoustic.events] == [o.truth["chime"]["type"]]]
+    chime_correct = [o for o in played if [e.label for e in o.chime_events] == [o.truth["chime"]["type"]]]
     m["chime_correct"], m["chime_played"] = len(chime_correct), len(played)
-    m["chime_rejected"], m["chime_silent"] = sum(not o.acoustic.events for o in silent), len(silent)
+    m["chime_rejected"], m["chime_silent"] = sum(not o.chime_events for o in silent), len(silent)
     m["chime_onset_err_ms"] = _stats(
-        [abs(o.acoustic.events[0].onset_s - o.truth["chime"]["onset_s"]) * 1000 for o in chime_correct]
+        [abs(o.chime_events[0].onset_s - o.truth["chime"]["onset_s"]) * 1000 for o in chime_correct]
     )
 
     lat_err, nominal, delayed = [], [], []
@@ -99,6 +99,9 @@ def compute_metrics(outcomes: list[ScenarioOutcome]) -> dict:
             if o.truth["latency_ms"] is not None:
                 lat_err.append(abs(r.latency_ms - o.truth["latency_ms"]))
     m["latency_err_ms"] = _stats(lat_err)
+    calibrated = [o for o in ok if o.calibrated]
+    m["clock_offset_err_ms"] = _stats([abs(o.clock.offset_s * 1000 - o.truth["clock"]["offset_ms"]) for o in calibrated])
+    m["clock_drift_err_ppm"] = _stats([abs(o.clock.drift_ppm - o.truth["clock"]["drift_ppm"]) for o in calibrated])
     m["latency_nominal_ms"], m["latency_delayed_ms"] = _stats(nominal), _stats(delayed)
     m["latency_values"] = {"without delay fault": nominal, "delayed_chime fault": delayed}
     m["runtime_s"] = _stats([o.runtime_s for o in outcomes])
@@ -179,7 +182,7 @@ def build_sections(
     requirements: list[Requirement],
     metrics: dict,
     *,
-    seed: int,
+    settings: dict[str, str],
     wall_time_s: float,
     plot_dir: str | None,
     histogram: str | None,
@@ -187,7 +190,8 @@ def build_sections(
     m = metrics
     n = m["scenarios"]
     summary = Table(["Metric", "Value"], [
-        ["Scenarios (seed)", f"{n} (seed {seed})"],
+        ["Scenarios", str(n)],
+        *([k, v] for k, v in settings.items()),
         ["Verdict agreement with ground truth", _pct(m["verdict_correct"], n)],
         ["Diagnosis agreement (exact set of failing checks)", _pct(m["diagnosis_correct"], n)],
         ["Missed faults (false PASS)", str(m["false_pass"])],
@@ -207,6 +211,9 @@ def build_sections(
         ["Measured vs true latency", "-",
          f"{m['latency_err_ms'].get('mean', 0):.1f} / {m['latency_err_ms'].get('max', 0):.1f} ms"],
     ])
+    if m["clock_offset_err_ms"]["n"]:
+        accuracy.rows.append(["A/V clock offset estimate", "-", "{mean:.2f} / {max:.2f} ms".format(**m["clock_offset_err_ms"])])
+        accuracy.rows.append(["A/V clock drift estimate", "-", "{mean:.0f} / {max:.0f} ppm".format(**m["clock_drift_err_ppm"])])
     latency = Table(["Group", "n", "Mean", "Median", "P95", "Max"], [
         ["Without delay fault", *_fmt_stats(m["latency_nominal_ms"])],
         ["delayed_chime fault", *_fmt_stats(m["latency_delayed_ms"])],
@@ -296,7 +303,7 @@ def write_report(
     requirements: list[Requirement],
     report_dir: Path,
     *,
-    seed: int,
+    settings: dict[str, str],
     wall_time_s: float,
     plot_dir: Path | None = None,
 ) -> tuple[ReportFiles, dict]:
@@ -311,7 +318,7 @@ def write_report(
         limit = min(r.max_latency_ms for r in requirements)
         histogram = plot_latency_histogram(metrics["latency_values"], limit, report_dir / "latency_histogram.png")
     sections = build_sections(
-        outcomes, requirements, metrics, seed=seed, wall_time_s=wall_time_s, plot_dir=rel(plot_dir), histogram=rel(histogram)
+        outcomes, requirements, metrics, settings=settings, wall_time_s=wall_time_s, plot_dir=rel(plot_dir), histogram=rel(histogram)
     )
     title = "HMI Warning Test Bench - Test Report"
     files = ReportFiles(report_dir / "report.md", report_dir / "report.html")

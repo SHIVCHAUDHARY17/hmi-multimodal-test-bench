@@ -1,9 +1,8 @@
 import numpy as np
 import pytest
-import soundfile as sf
 
-from hmi_testbench.acoustic import UNKNOWN, Pulse, analyze_audio, analyze_file, classify_chime
-from hmi_testbench.data_gen.audio import cabin_noise, mix_at, synth_chime
+from hmi_testbench.acoustic import UNKNOWN, Pulse, analyze_audio, classify_chime
+from hmi_testbench.data_gen.audio import cabin_noise, mix_at, synth_chime, synth_click
 from hmi_testbench.spec import CHIMES, SAMPLE_RATE
 
 
@@ -57,10 +56,11 @@ def test_two_chimes_are_separate_events():
     assert [e.label for e in events] == ["single_low", "triple_mid"]
 
 
-def test_analyze_file_reads_wav(tmp_path):
-    path = tmp_path / "chime.wav"
-    sf.write(path, _clip("double_low", 2.0, 0.04, seed=2).astype(np.float32), SAMPLE_RATE, subtype="PCM_16")
-    result = analyze_file(path)
-    assert result.sr == SAMPLE_RATE
+def test_sync_clicks_are_not_mistaken_for_chimes():
+    rng = np.random.default_rng(5)
+    y = _clip("double_low", 2.0, 0.04, seed=2)
+    for t in (0.4, 3.5):
+        y = mix_at(y, synth_click(SAMPLE_RATE, rng), t, SAMPLE_RATE)
+    result = analyze_audio(y, SAMPLE_RATE)
     assert [e.label for e in result.events] == ["double_low"]
     assert result.spectrogram_db.shape[1] == len(result.times) == len(result.band_db)

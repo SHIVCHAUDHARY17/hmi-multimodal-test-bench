@@ -28,6 +28,12 @@ def synth_chime(spec: ChimeSpec, sr: int, amplitude: float = 0.3) -> np.ndarray:
     return out
 
 
+def synth_click(sr: int, rng: np.random.Generator, duration_ms: float = 2.0, amplitude: float = 0.8) -> np.ndarray:
+    """Short broadband burst used as the acoustic sync marker."""
+    n = max(2, round(duration_ms / 1000 * sr))
+    return amplitude * np.clip(rng.normal(0.0, 0.5, n), -1, 1) * np.linspace(1.0, 0.3, n)
+
+
 def cabin_noise(duration_s: float, sr: int, rng: np.random.Generator, rms: float = 0.05) -> np.ndarray:
     """Low-frequency rumble + engine hum + a little broadband hiss."""
     n = round(duration_s * sr)

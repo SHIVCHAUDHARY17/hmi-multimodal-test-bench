@@ -44,7 +44,7 @@ def plot_timeline(outcome: ScenarioOutcome, out_path: Path) -> Path:
 def _plot_timeline(outcome: ScenarioOutcome, out_path: Path) -> Path:
     truth = outcome.truth
     y, sr = sf.read(outcome.files.audio)
-    t = np.arange(len(y)) / sr
+    t = outcome.clock.audio_to_video(np.arange(len(y)) / sr)  # audio drawn on the video timeline
     acoustic, visual = outcome.acoustic, outcome.visual
 
     fig = Figure(figsize=(10, 6.2), layout="constrained")
@@ -57,19 +57,19 @@ def _plot_timeline(outcome: ScenarioOutcome, out_path: Path) -> Path:
     ax_w.plot(t, y, color=TEXT_2, lw=0.6)
     ax_w.set_ylabel("waveform")
     ax_w.set_yticks([])
-    for e in acoustic.events:
+    for e in outcome.chime_events:
         ax_w.axvspan(e.onset_s, e.offset_s, color=SERIES["chime"], alpha=0.18, lw=0)
 
-    ax_s.pcolormesh(acoustic.times, acoustic.freqs, acoustic.spectrogram_db, cmap="Blues", vmin=-55, vmax=0, shading="auto")
+    ax_s.pcolormesh(outcome.clock.audio_to_video(acoustic.times), acoustic.freqs, acoustic.spectrogram_db, cmap="Blues", vmin=-55, vmax=0, shading="auto")
     ax_s.set_ylim(0, 3500)
     ax_s.set_ylabel("spectrogram [Hz]")
     for p in acoustic.pulses:
-        ax_s.plot([p.onset_s, p.offset_s], [p.freq_hz, p.freq_hz], color=SERIES["chime"], lw=2, solid_capstyle="round")
+        ax_s.plot(outcome.clock.audio_to_video([p.onset_s, p.offset_s]), [p.freq_hz, p.freq_hz], color=SERIES["chime"], lw=2, solid_capstyle="round")
 
     lanes = [
         ("symbol", visual.symbol_events, truth["symbol"]["label"] and (truth["symbol"]["onset_s"], truth["symbol"]["offset_s"])),
         ("text", visual.text_events, (truth["text"]["onset_s"], truth["text"]["offset_s"])),
-        ("chime", acoustic.events, None),
+        ("chime", outcome.chime_events, None),
     ]
     for row, (kind, events, gt) in enumerate(lanes):
         _lane(ax_e, 2 - row, events, SERIES[kind], gt or None)
@@ -123,3 +123,33 @@ def _draw_histogram(ax, latencies_ms: dict[str, list[float]], limit_ms: float) -
     ax.set_ylabel("scenarios")
     ax.legend(frameon=False)
     ax.grid(axis="y", color=GRID, lw=0.8)
+
+
+def plot_curves(
+    x: list[float],
+    series: dict[str, list[float]],
+    *,
+    xlabel: str,
+    ylabel: str,
+    out_path: Path,
+    xticks: list[str] | None = None,
+) -> Path:
+    """Line chart of a few named series over a shared x axis (benchmark sweeps)."""
+    with matplotlib.rc_context(STYLE):
+        fig = Figure(figsize=(7.5, 3.6), layout="constrained")
+        ax = fig.subplots()
+        palette = ["#257de0", "#f47230", "#00b894", "#f2a600"]
+        for (label, values), color in zip(series.items(), palette):
+            ax.plot(x, values, color=color, lw=2, marker="o", ms=6, label=label)
+            ax.annotate(label, (x[-1], values[-1]), xytext=(6, 0), textcoords="offset points",
+                        va="center", fontsize=8, color=TEXT)
+        if xticks:
+            ax.set_xticks(x, xticks)
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel(ylabel)
+        ax.set_ylim(-3, 103)
+        ax.grid(color=GRID, lw=0.8)
+        ax.legend(frameon=False, loc="lower left")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(out_path, dpi=110, facecolor="white")
+    return out_path

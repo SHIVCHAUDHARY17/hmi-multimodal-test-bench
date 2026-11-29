@@ -71,6 +71,10 @@ def test_fault_properties():
         ScenarioConfig(**base, fault="wrong_text")
     with pytest.raises(ValueError):
         ScenarioConfig(**base, fault="flicker")
+    with pytest.raises(ValueError, match="sync click"):
+        ScenarioConfig(**base, clock_offset_ms=450)
+    with pytest.raises(ValueError, match="bracket"):
+        ScenarioConfig(**base, onset_frame=5)
 
 
 @pytest.mark.parametrize("fault", FAULTS)
@@ -86,7 +90,7 @@ def test_random_config_respects_fault(fault):
             assert cfg.chime_played != WARNINGS["seatbelt"].chime
         if fault == "wrong_text":
             assert cfg.text_shown != WARNINGS["seatbelt"].text
-        assert cfg.offset_s + 0.2 < cfg.duration_s
+        assert cfg.sync_s[0] < cfg.onset_s and cfg.offset_s < cfg.sync_s[1] < cfg.duration_s
 
 
 def test_generate_scenario_writes_consistent_files(tmp_path):
@@ -104,6 +108,8 @@ def test_generate_scenario_writes_consistent_files(tmp_path):
     truth = json.loads(files.truth.read_text(encoding="utf-8"))
     assert truth["stimulus"] == "oil_pressure_low"
     assert truth["text"]["content"] == "Öldruck zu niedrig"
-    assert truth["chime"] == {"type": "single_low", "onset_s": pytest.approx(cfg.onset_s + 0.5)}
+    assert truth["chime"]["type"] == "single_low"
+    assert truth["chime"]["onset_s"] == pytest.approx(cfg.onset_s + 0.5)
+    assert truth["chime"]["audio_onset_s"] == pytest.approx(cfg.onset_s + 0.5)  # ideal clocks
     assert truth["expected_verdict"] == "FAIL"
     assert truth["expected_failed_checks"] == list(EXPECTED_FAILED_CHECKS["delayed_chime"])

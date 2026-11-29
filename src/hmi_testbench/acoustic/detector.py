@@ -13,7 +13,6 @@
 """
 
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import librosa
 import numpy as np
@@ -30,7 +29,7 @@ class AcousticConfig:
     hop_length: int = 64
     band_hz: tuple[float, float] = (400.0, 3000.0)
     threshold_db: float = 12.0
-    min_pulse_ms: float = 40.0
+    min_pulse_ms: float = 60.0
     max_chime_gap_ms: float = 250.0
     onset_confirm_ms: float = 40.0
     freq_tolerance: float = 0.12
@@ -166,7 +165,3 @@ def analyze_audio(
         events=events,
     )
 
-
-def analyze_file(path: Path, chimes: dict[str, ChimeSpec] = CHIMES, config: AcousticConfig = AcousticConfig()) -> AcousticResult:
-    y, sr = librosa.load(path, sr=None, mono=True)
-    return analyze_audio(y, int(sr), chimes, config)

@@ -35,8 +35,8 @@ raw video and audio to a verdict.
 ```mermaid
 flowchart LR
     subgraph GEN["data_gen (simulated HMI / HiL)"]
-        S[Scenario plan<br/>warning x fault, randomised] --> V[Cluster renderer<br/>MP4 25 fps]
-        S --> A[Chime + cabin noise<br/>WAV 16 kHz]
+        S[Scenario plan<br/>warning x fault, randomised] --> V[Cluster renderer + sync flashes<br/>MP4 25 fps, camera clock]
+        S --> A[Chime + cabin noise + sync clicks<br/>WAV 16 kHz, offset + drifting audio clock]
         S --> GT[(ground truth JSON)]
     end
     subgraph BENCH["test bench (sees only MP4 + WAV)"]
@@ -45,7 +45,10 @@ flowchart LR
         SYM --> VE[visual events<br/>onset / offset]
         OCR --> VE
         A --> AC[acoustic.detector<br/>band energy + onsets<br/>chime classifier]
-        AC --> AE[acoustic events]
+        V --> CLK[av_clock<br/>flash vs click onsets<br/>offset + drift fit]
+        A --> CLK
+        AC --> AE[acoustic events<br/>mapped to video time]
+        CLK --> AE
         VE --> SY[sync<br/>pairing + latency]
         AE --> SY
         SY --> EV[requirements evaluator]
@@ -63,6 +66,7 @@ flowchart LR
 | `data_gen/` | drawn pictograms (brake, oil, seatbelt, battery; generic, no brand logos), cluster frames with German messages, chimes over cabin noise, fault injection, ground-truth JSON |
 | `visual/` | brightness-channel template matching over 7 scales with confidence threshold; text line localisation + RapidOCR recogniser; change-gated detection (OCR re-runs only when the ROI changes); debounced per-frame → event conversion |
 | `acoustic/` | STFT energy in 400–3000 Hz above the noise floor → tonal segments; librosa spectral-flux onsets confirm a sharp attack; -3 dB onset refinement; classification by dominant frequency, pulse count and pulse length |
+| `av_clock.py` | camera/microphone clock alignment: sub-frame flash onsets and sample-accurate click onsets at start and end of each recording give offset + drift; acoustic events are mapped to the video timeline before latency checks |
 | `sync.py` | one-to-one pairing of visual and acoustic onsets, latency, tolerance |
 | `requirements.py` | YAML requirement catalogue; each requirement = 4 independent checks (symbol, text, chime, latency) → PASS/FAIL + reason |
 | `runner.py`, `report.py`, `plotting.py`, `cli.py` | campaign orchestration, metrics vs. ground truth, Markdown/HTML report, timeline plots |
@@ -113,7 +117,15 @@ python -m venv .venv
 ```
 
 Options: `--requirements`, `--data-dir` (default `data/scenarios`), `--report-dir`
-(default `reports`), `--no-plots`. The exit code is non-zero if any verdict disagrees
+(default `reports`), `--no-plots`, `--max-clock-offset-ms` / `--max-clock-drift-ppm`
+(simulated camera/microphone clock error, default ±300 ms / ±500 ppm) and
+`--no-calibration`.
+
+Robustness benchmarks (write Markdown + PNG to `reports/bench/`):
+
+```powershell
+.venv\Scripts\python -m hmi_testbench bench clock     # A/V clock offset/drift sweep
+``` The exit code is non-zero if any verdict disagrees
 with ground truth, so the command can gate CI.
 
 ## Results
@@ -174,6 +186,48 @@ the per-block endurance table, a latency histogram and one linked plot per scena
   64 ms and about 20 % of pulses were rejected.
 - **Pulse pattern matters:** `single_low` and `double_low` share the same pitch, so
   classifying on frequency alone would miss a wrong-chime fault between oil and battery.
+
+## Robustness & real-bench effects
+
+### 1. A/V clock calibration
+
+On a real bench, camera and audio interface have independent clocks. The generator
+now puts every sound on an audio clock `t_audio = offset + (1 + drift) · t_video`
+and brackets each scenario with sync markers: a white display flash plus a 2 ms
+broadband click at ~0.4 s and ~4.5 s.
+
+- **Video:** the flash onset is measured with sub-frame resolution. The simulated
+  camera integrates light over the frame period, so the first flash frame's
+  brightness fraction says how late in the frame the flash started.
+- **Audio:** the click onset comes from a > 6 kHz high-pass envelope, which sits above
+  every chime harmonic.
+- **Fit:** the two marker pairs give offset and drift, and acoustic events are mapped
+  onto the video timeline before the latency check.
+
+`python -m hmi_testbench bench clock`: offsets -300…+300 ms × drifts -500/0/+500 ppm ×
+{no fault, delayed chime} = 42 scenarios, each evaluated with and without calibration:
+
+| | No calibration | Calibrated |
+|---|---|---|
+| Correct verdict + diagnosis | 76.2 % (32/42) | **100 % (42/42)** |
+| Latency error at ±300 ms offset (mean) | 297.5 / 302.6 ms | 2.8 / 2.5 ms |
+
+| Clock estimate | Mean error | Max error |
+|---|---|---|
+| Offset | 0.31 ms | 1.34 ms |
+| Drift | 89 ppm | 342 ppm |
+
+![Verdict accuracy vs. clock offset](docs/images/clock_sweep.png)
+
+How it fails without calibration: positive offsets make nominal chimes look late
+(false FAIL); negative offsets make delayed chimes look on time (missed fault, e.g.
+a 420 ms delay at -300 ms offset measures 120 ms and passes).
+
+Caveat on drift: the markers are only about 4.1 s apart, so 1 ms of onset error
+already equals about 250 ppm. The drift estimate is therefore coarse, but the time
+correction it produces is accurate to about 1 ms within the recording. Measuring drift
+properly needs longer recordings or periodic markers. Over 4 s even 500 ppm is only
+2 ms, so the offset dominates here.
 
 ## Limitations
 

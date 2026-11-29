@@ -18,6 +18,7 @@ _GAUGE = (90, 90, 90)
 _TEXT = (235, 235, 235)
 _GAUGE_CENTERS = ((130, 165), (510, 165))
 _GAUGE_RADIUS = 92
+_FLASH_LEVEL = 225.0
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class FrameState:
     symbol_scale: float = 1.0
     symbol_offset: tuple[int, int] = (0, 0)
     text: str | None = None
+    flash: float = 0.0  # fraction of the exposure during which the sync flash is on
 
 
 def _needle_end(center, value, vmax, radius):
@@ -80,5 +82,8 @@ class ClusterRenderer:
             self._draw_symbol(img, state)
         if state.text:
             img = self._draw_text(img, state.text)
-        noisy = img.astype(np.float32) + noise_sigma * rng.standard_normal(img.shape, dtype=np.float32)
+        exposed = img.astype(np.float32)
+        if state.flash > 0:
+            exposed = (1.0 - state.flash) * exposed + state.flash * _FLASH_LEVEL
+        noisy = exposed + noise_sigma * rng.standard_normal(img.shape, dtype=np.float32)
         return np.clip(noisy, 0, 255).astype(np.uint8)

@@ -49,7 +49,7 @@ def test_report_and_plots_are_written(campaign, tmp_path):
     plot_dir = tmp_path / "plots"
     for outcome in campaign:
         assert plot_timeline(outcome, plot_dir / f"{outcome.scenario_id}.png").stat().st_size > 10_000
-    files, _ = write_report(campaign, REQUIREMENTS, tmp_path, seed=0, wall_time_s=1.0, plot_dir=plot_dir)
+    files, _ = write_report(campaign, REQUIREMENTS, tmp_path, settings={"Seed": "0"}, wall_time_s=1.0, plot_dir=plot_dir)
     md = files.markdown.read_text(encoding="utf-8")
     for heading in ("Summary", "Fault detection", "Requirement coverage", "Detection accuracy", "Latency", "Endurance run", "Verdicts"):
         assert f"## {heading}" in md

@@ -20,6 +20,7 @@ class FrameObservation:
     symbol: SymbolMatch
     text: str
     text_score: float
+    brightness: float  # mean frame brightness, used to time sync flashes
 
 
 @dataclass
@@ -61,12 +62,14 @@ class VisualAnalyzer:
         min_frames: int = 2,
         change_pixel_delta: int = 40,
         change_min_fraction: float = 0.002,
+        flash_brightness: float = 80.0,
     ):
         self.matcher = matcher
         self.reader = reader
         self.layout = layout
         self.min_frames = min_frames
         self._gate_args = (change_pixel_delta, change_min_fraction)
+        self.flash_brightness = flash_brightness
 
     def analyze(self, video_path: Path) -> VisualResult:
         cap = cv2.VideoCapture(str(video_path))
@@ -82,9 +85,13 @@ class VisualAnalyzer:
                 ok, frame = cap.read()
                 if not ok:
                     break
-                symbol = match_symbol(self.layout.symbol_roi.crop(frame))
-                text, text_score = read_text(self.layout.text_roi.crop(frame))
-                result.frames.append(FrameObservation(index, index / fps, symbol, text, text_score))
+                level = float(brightness(frame).mean())
+                if level > self.flash_brightness:  # sync flash washes out the display
+                    symbol, text, text_score = SymbolMatch(None, 0.0), "", 1.0
+                else:
+                    symbol = match_symbol(self.layout.symbol_roi.crop(frame))
+                    text, text_score = read_text(self.layout.text_roi.crop(frame))
+                result.frames.append(FrameObservation(index, index / fps, symbol, text, text_score, level))
                 index += 1
         finally:
             cap.release()
