@@ -12,6 +12,7 @@ import librosa
 import numpy as np
 
 from hmi_testbench.acoustic import AcousticResult, analyze_audio
+from hmi_testbench.acoustic.cnn import CnnChimeClassifier
 from hmi_testbench.av_clock import ClockModel, calibrate
 from hmi_testbench.data_gen import FAULTS, ScenarioConfig, ScenarioFiles, generate_scenario, random_config
 from hmi_testbench.data_gen.symbols import reference_templates
@@ -83,7 +84,11 @@ def scenario_plan(
 
 
 def analyze_scenario(
-    files: ScenarioFiles, requirements: list[Requirement], visual_analyzer: VisualAnalyzer, calibrate_clock: bool = True
+    files: ScenarioFiles,
+    requirements: list[Requirement],
+    visual_analyzer: VisualAnalyzer,
+    calibrate_clock: bool = True,
+    chime_classifier: CnnChimeClassifier | None = None,
 ) -> ScenarioOutcome:
     """Analyse one recording. With ``calibrate_clock`` acoustic times are mapped onto the
     video timeline via the sync markers; without it both clocks are assumed identical."""
@@ -93,7 +98,7 @@ def analyze_scenario(
     try:
         outcome.visual = visual_analyzer.analyze(files.video)
         y, sr = librosa.load(files.audio, sr=None, mono=True)
-        outcome.acoustic = analyze_audio(y, int(sr))
+        outcome.acoustic = analyze_audio(y, int(sr), classifier=chime_classifier)
         if calibrate_clock:
             brightness = [f.brightness for f in outcome.visual.frames]
             outcome.clock, outcome.calibrated = calibrate(brightness, outcome.visual.fps, y, int(sr)), True
@@ -113,11 +118,14 @@ def run_campaign(
     on_outcome: Callable[[int, ScenarioOutcome], None] | None = None,
     visual_analyzer: VisualAnalyzer | None = None,
     calibrate_clock: bool = True,
+    chime_classifier: CnnChimeClassifier | None = None,
 ) -> list[ScenarioOutcome]:
     analyzer = visual_analyzer or default_visual_analyzer()
     outcomes = []
     for i, cfg in enumerate(configs, 1):
-        outcome = analyze_scenario(generate_scenario(cfg, data_dir), requirements, analyzer, calibrate_clock)
+        outcome = analyze_scenario(
+            generate_scenario(cfg, data_dir), requirements, analyzer, calibrate_clock, chime_classifier
+        )
         outcomes.append(outcome)
         if on_outcome:
             on_outcome(i, outcome)

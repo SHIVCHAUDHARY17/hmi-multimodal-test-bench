@@ -44,7 +44,8 @@ flowchart LR
         V --> OCR[visual.ocr<br/>RapidOCR on message ROI]
         SYM --> VE[visual events<br/>onset / offset]
         OCR --> VE
-        A --> AC[acoustic.detector<br/>band energy + onsets<br/>chime classifier]
+        A --> AC[acoustic.detector<br/>band energy + onsets<br/>rule classifier]
+        CNN[acoustic.cnn<br/>log-mel CNN, ONNX] -. --classifier cnn .-> AC
         V --> CLK[av_clock<br/>flash vs click onsets<br/>offset + drift fit]
         A --> CLK
         AC --> AE[acoustic events<br/>mapped to video time]
@@ -66,6 +67,8 @@ flowchart LR
 | `data_gen/` | drawn pictograms (brake, oil, seatbelt, battery; generic, no brand logos), cluster frames with German messages, chimes over cabin noise, fault injection, ground-truth JSON |
 | `visual/` | brightness-channel template matching over 7 scales with confidence threshold; text line localisation + RapidOCR recogniser; change-gated detection (OCR re-runs only when the ROI changes); debounced per-frame → event conversion |
 | `acoustic/` | STFT energy in 400–3000 Hz above the noise floor → tonal segments; librosa spectral-flux onsets confirm a sharp attack; -3 dB onset refinement; classification by dominant frequency, pulse count and pulse length |
+| `acoustic/cnn.py`, `features.py`, `augment.py`, `ml/` | optional learned chime classifier: log-mel CNN trained in PyTorch on augmented synthetic chimes (`ml/train_chime_cnn.py`), shipped as ONNX and run with onnxruntime; relabels the events found by the DSP detector |
+| `benchmarks/` | robustness benchmarks behind `python -m hmi_testbench bench clock\|chime` |
 | `av_clock.py` | camera/microphone clock alignment: sub-frame flash onsets and sample-accurate click onsets at start and end of each recording give offset + drift; acoustic events are mapped to the video timeline before latency checks |
 | `sync.py` | one-to-one pairing of visual and acoustic onsets, latency, tolerance |
 | `requirements.py` | YAML requirement catalogue; each requirement = 4 independent checks (symbol, text, chime, latency) → PASS/FAIL + reason |
@@ -119,12 +122,20 @@ python -m venv .venv
 Options: `--requirements`, `--data-dir` (default `data/scenarios`), `--report-dir`
 (default `reports`), `--no-plots`, `--max-clock-offset-ms` / `--max-clock-drift-ppm`
 (simulated camera/microphone clock error, default ±300 ms / ±500 ppm) and
-`--no-calibration`.
+`--no-calibration`, `--classifier rule|cnn`.
 
 Robustness benchmarks (write Markdown + PNG to `reports/bench/`):
 
 ```powershell
 .venv\Scripts\python -m hmi_testbench bench clock     # A/V clock offset/drift sweep
+.venv\Scripts\python -m hmi_testbench bench chime     # rule-based vs CNN chime classifier
+```
+
+Retraining the chime CNN (optional, CPU-only PyTorch, about 2 min):
+
+```powershell
+.venv\Scripts\python -m pip install -r requirements-ml.txt
+.venv\Scripts\python -m hmi_testbench.ml.train_chime_cnn   # writes src/hmi_testbench/acoustic/models/chime_cnn.{onnx,json,pt}
 ``` The exit code is non-zero if any verdict disagrees
 with ground truth, so the command can gate CI.
 
@@ -229,6 +240,67 @@ correction it produces is accurate to about 1 ms within the recording. Measuring
 properly needs longer recordings or periodic markers. Over 4 s even 500 ppm is only
 2 ms, so the offset dominates here.
 
+### 2. Learned chime classifier (CNN) vs. rule-based
+
+A small CNN (3 conv blocks, 4 × 7 pooled frequency-time grid, 5 classes: 4 chimes +
+"none") on 64-band log-mel windows of 1 s.
+
+- **Training data:** 5 000 synthetic windows with augmentation: cabin noise (random
+  share of broadband pink noise) at SNR -5…20 dB, synthetic room reverb RT60 ≤ 0.4 s,
+  random speaker EQ ±6 dB with a 150–500 Hz roll-off, pitch drift ±3 %, pulse-timing
+  jitter ±10 %, random gain.
+- **Training:** fixed seed, 6 epochs, **131 s on a laptop CPU**, 100 % validation
+  accuracy.
+- **Deployment:** exported to ONNX (445 kB) and run with onnxruntime
+  (`--classifier cnn`). PyTorch is only needed for training (`requirements-ml.txt`,
+  separate CI job).
+
+`python -m hmi_testbench bench chime` uses a different seed from training: 200 windows
+per point and the 4 chime classes. "Rule" runs the full DSP detector + classifier on
+the window.
+
+| SNR | Rule, clean channel | CNN, clean channel | Rule, reverb + EQ + drift | CNN, reverb + EQ + drift |
+|---|---|---|---|---|
+| +20 dB | 100 % | 100 % | 81 % | 100 % |
+| +10 dB | 100 % | 100 % | 82 % | 100 % |
+| +5 dB | 90 % | 100 % | 74 % | 100 % |
+| 0 dB | 2 % | 100 % | 26 % | 100 % |
+| -5 dB | 0 % | 100 % | 0 % | 100 % |
+| -10 dB (outside training) | 0 % | 88 % | 0 % | 96 % |
+
+![Chime classification accuracy vs. SNR](docs/images/chime_snr_sweep.png)
+
+| Held-out condition | Rule-based | CNN |
+|---|---|---|
+| Strong reverb, RT60 0.6–1.0 s (train ≤ 0.4 s) | 17.0 % | 98.5 % |
+| Pitch drift ±6 % (train ±3 %) | 60.0 % | 100 % |
+| Telephone-band speaker 300–3400 Hz, ±10 dB EQ | 60.0 % | 100 % |
+| SNR -15…-10 dB (train ≥ -5 dB) | 0 % | 73.0 % |
+| Noise only → "no chime" | 100 % | 100 % |
+| **Off-spec tone, 0.8 × pitch → must be rejected** | **100 %** | **0.5 %** |
+| **Off-spec tone, 1.25 × pitch → must be rejected** | **100 %** | **0 %** |
+
+Where each one wins:
+
+- **The CNN wins on robustness.** Reverb smears the pulse gaps, which breaks the rule
+  classifier's pulse count. Broadband noise in the 400–3000 Hz band pushes the chime
+  below the fixed +12 dB detection threshold from about 0 dB SNR. The CNN copes with
+  both and still reaches 73 % accuracy 5–10 dB below its training range.
+- **The rules win where a test bench needs them most.** A rule-based classifier is a
+  direct encoding of the tone specification. It **rejects a mistuned tone**, so a
+  faulty tone generator is reported as FAIL. The closed-set CNN maps the same tone onto
+  the nearest class and would **pass the fault** (0–0.5 % rejection). The rules also
+  need no training data, explain every decision (frequency, pulse count, pulse length),
+  and pick up a new tone by editing the catalogue instead of retraining.
+- **What the CNN does not do:** in the pipeline it only relabels events. Detection and
+  the onset timing used for the latency check stay with the DSP detector, so at very
+  low SNR, where the detector finds nothing, `--classifier cnn` does not help. Both
+  results are on synthetic chimes from the same generator family the CNN was trained
+  on. Real recordings will be harder for it.
+- **Reasonable production setup:** rules as the verdict authority plus the CNN as a
+  second opinion, with an open-set or spec-distance check (e.g. measured pitch vs.
+  catalogue) in front of any learned label.
+
 ## Limitations
 
 - **Synthetic data is easy data.** Frames are rendered at a fixed layout with mild
@@ -244,9 +316,10 @@ properly needs longer recordings or periodic markers. Over 4 s even 500 ppm is o
 - **OCR without umlauts.** The stock RapidOCR recogniser reads "ü" as "u", so text is
   compared after umlaut folding with a fuzzy threshold. That cannot tell
   "Öl" from "Ol".
-- **Rule-based chime classifier.** It matches the tone catalogue by pitch, pulse
-  count and pulse length. Overlapping chimes, music, or chimes with complex timbre
-  are out of scope.
+- **Chime classifiers.** The rule-based classifier breaks down under reverb and
+  in-band noise. The CNN is closed-set (it accepts mistuned tones) and was trained and
+  tested on the same synthetic generator family. Overlapping chimes, music and speech
+  are not modelled for either.
 - **Timing resolution:** the visual onset is quantised to the frame period (40 ms at
   25 fps). In the synthetic data symbols switch exactly on frame boundaries, which a
   real display/camera pair does not guarantee.
@@ -259,8 +332,10 @@ properly needs longer recordings or periodic markers. Over 4 s even 500 ppm is o
   fine-tuned on bench captures with augmentation) instead of template matching, to
   cope with perspective, glare and panel colour shifts; keep template matching as
   a cross-check.
-- **Mel-spectrogram classifier** for chimes (small CNN or gradient boosting on
-  log-mel features) trained on recorded cabin audio with speech/music/road noise.
+- **Chime CNN on real recordings**: fine-tune on recorded cabin audio with
+  speech/music/road noise, add an open-set reject option (e.g. spec-distance check
+  on the measured pitch, or an "other tone" class) so mistuned tones still FAIL, and
+  let the CNN also detect events at SNRs where the DSP detector finds nothing.
 - **ECU-TEST integration** via its Python API: wrap `analyze_scenario` as a
   test-step utility so stimuli (CAN/LIN signals) come from the ECU-TEST package and
   the PASS/FAIL checks are written into the ECU-TEST report / test management.

@@ -1,0 +1,5 @@
+# Optional: only needed to (re)train the chime CNN. Inference uses the shipped ONNX model.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+onnx==1.23.2
+onnxscript==0.7.2

@@ -22,12 +22,16 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest"]
+ml = ["torch", "onnx", "onnxscript"]
 
 [project.scripts]
 hmi-testbench = "hmi_testbench.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"hmi_testbench.acoustic" = ["models/*.onnx", "models/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

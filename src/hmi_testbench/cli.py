@@ -1,13 +1,15 @@
 """Command line interface.
 
     python -m hmi_testbench run --scenarios N     test campaign + report
-    python -m hmi_testbench bench clock           robustness benchmarks
+    python -m hmi_testbench bench clock|chime     robustness benchmarks
 """
 
 import argparse
 import time
 from pathlib import Path
 
+from hmi_testbench.acoustic.cnn import CnnChimeClassifier
+from hmi_testbench.benchmarks.chime_classifiers import run_chime_benchmark, write_chime_report
 from hmi_testbench.benchmarks.clock_sweep import run_clock_sweep, write_clock_report
 from hmi_testbench.plotting import plot_timeline
 from hmi_testbench.report import write_report
@@ -31,9 +33,11 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--max-clock-drift-ppm", type=float, default=500.0,
                      help="simulated audio clock drift, uniform in +-value (default: 500)")
     run.add_argument("--no-calibration", action="store_true", help="assume camera and microphone clocks are identical")
+    run.add_argument("--classifier", choices=["rule", "cnn"], default="rule",
+                     help="chime classifier: rule-based DSP features or the ONNX CNN (default: rule)")
 
     bench = sub.add_parser("bench", help="run a robustness benchmark")
-    bench.add_argument("name", choices=["clock"])
+    bench.add_argument("name", choices=["clock", "chime"])
     bench.add_argument("--requirements", type=Path, default=Path("config/requirements.yaml"))
     bench.add_argument("--data-dir", type=Path, default=Path("data/bench"))
     bench.add_argument("--out", type=Path, default=Path("reports/bench"))
@@ -56,13 +60,16 @@ def run(args: argparse.Namespace) -> int:
               f"{o.verdict:<5} (expected {o.truth['expected_verdict']}){flag}", flush=True)
 
     start = time.perf_counter()
-    outcomes = run_campaign(configs, requirements, args.data_dir, on_outcome, calibrate_clock=calibrate)
+    classifier = CnnChimeClassifier() if args.classifier == "cnn" else None
+    outcomes = run_campaign(configs, requirements, args.data_dir, on_outcome, calibrate_clock=calibrate,
+                            chime_classifier=classifier)
     wall = time.perf_counter() - start
 
     settings = {
         "Seed": str(args.seed),
         "Simulated A/V clock error": f"offset ±{args.max_clock_offset_ms:.0f} ms, drift ±{args.max_clock_drift_ppm:.0f} ppm",
         "A/V clock calibration": "on (sync flash + click)" if calibrate else "off",
+        "Chime classifier": args.classifier,
     }
     files, metrics = write_report(outcomes, requirements, args.report_dir, settings=settings, wall_time_s=wall, plot_dir=plot_dir)
     n = metrics["scenarios"]
@@ -75,8 +82,10 @@ def run(args: argparse.Namespace) -> int:
 
 def bench(args: argparse.Namespace) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
-    requirements = load_requirements(args.requirements)
-    report = write_clock_report(run_clock_sweep(requirements, args.data_dir), args.out)
+    if args.name == "clock":
+        report = write_clock_report(run_clock_sweep(load_requirements(args.requirements), args.data_dir), args.out)
+    else:
+        report = write_chime_report(run_chime_benchmark(), args.out)
     print(report.read_text(encoding="utf-8"))
     return 0
 

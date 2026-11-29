@@ -9,7 +9,8 @@
    centred analysis window is half-covered by the tone (sub-frame accuracy).
 5. Pulses closer than ``max_chime_gap_ms`` are grouped into one chime, which is
    classified against the tone catalogue by dominant frequency, pulse count and
-   pulse duration.
+   pulse duration - or, with a ``CnnChimeClassifier``, by the learned model on a
+   log-mel window at the detected onset (detection and timing stay rule-based).
 """
 
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from dataclasses import dataclass, field
 import librosa
 import numpy as np
 
+from hmi_testbench.acoustic.cnn import CnnChimeClassifier
 from hmi_testbench.events import Event
 from hmi_testbench.spec import CHIMES, ChimeSpec
 
@@ -105,7 +107,11 @@ def _refined_onset(band_db: np.ndarray, times: np.ndarray, start: int, end: int)
 
 
 def analyze_audio(
-    y: np.ndarray, sr: int, chimes: dict[str, ChimeSpec] = CHIMES, config: AcousticConfig = AcousticConfig()
+    y: np.ndarray,
+    sr: int,
+    chimes: dict[str, ChimeSpec] = CHIMES,
+    config: AcousticConfig = AcousticConfig(),
+    classifier: CnnChimeClassifier | None = None,
 ) -> AcousticResult:
     power = np.abs(librosa.stft(y, n_fft=config.n_fft, hop_length=config.hop_length)) ** 2
     freqs = librosa.fft_frequencies(sr=sr, n_fft=config.n_fft)
@@ -154,6 +160,8 @@ def analyze_audio(
             "pulse_ms": round(float(np.mean([p.duration_ms for p in group])), 1),
         }
         events.append(Event("chime", label, first.onset_s, last.offset_s, tonality, details))
+    if classifier is not None:
+        events = classifier.relabel(y, sr, events, UNKNOWN)
 
     return AcousticResult(
         sr=sr,

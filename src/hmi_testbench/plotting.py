@@ -136,20 +136,18 @@ def plot_curves(
 ) -> Path:
     """Line chart of a few named series over a shared x axis (benchmark sweeps)."""
     with matplotlib.rc_context(STYLE):
-        fig = Figure(figsize=(7.5, 3.6), layout="constrained")
+        fig = Figure(figsize=(9, 3.6), layout="constrained")
         ax = fig.subplots()
         palette = ["#257de0", "#f47230", "#00b894", "#f2a600"]
         for (label, values), color in zip(series.items(), palette):
             ax.plot(x, values, color=color, lw=2, marker="o", ms=6, label=label)
-            ax.annotate(label, (x[-1], values[-1]), xytext=(6, 0), textcoords="offset points",
-                        va="center", fontsize=8, color=TEXT)
         if xticks:
             ax.set_xticks(x, xticks)
         ax.set_xlabel(xlabel)
         ax.set_ylabel(ylabel)
         ax.set_ylim(-3, 103)
         ax.grid(color=GRID, lw=0.8)
-        ax.legend(frameon=False, loc="lower left")
+        ax.legend(frameon=False, loc="upper left", bbox_to_anchor=(1.01, 1.0))
         out_path.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(out_path, dpi=110, facecolor="white")
     return out_path

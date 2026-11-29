@@ -34,3 +34,28 @@ jobs:
 
       - name: Smoke-run the CLI
         run: python -m hmi_testbench run --scenarios 6 --no-plots
+
+  ml:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: System libraries for OpenCV
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+
+      - name: Install (CPU-only PyTorch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-ml.txt
+          pip install -e . --no-deps
+
+      - name: Training + ONNX export tests
+        run: pytest -q tests/test_training.py tests/test_chime_cnn.py
+
+      - name: Train the shipped model configuration (5 min CI timeout)
+        run: timeout 300 python -m hmi_testbench.ml.train_chime_cnn --out /tmp/chime_cnn.onnx
