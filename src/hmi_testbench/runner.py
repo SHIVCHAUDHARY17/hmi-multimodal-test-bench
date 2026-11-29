@@ -1,0 +1,106 @@
+"""Test campaign orchestration: generate scenarios, analyse them, evaluate requirements."""
+
+import json
+import time
+import traceback
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from itertools import product
+from pathlib import Path
+
+import numpy as np
+
+from hmi_testbench.acoustic import AcousticResult, analyze_file
+from hmi_testbench.data_gen import FAULTS, ScenarioConfig, ScenarioFiles, generate_scenario, random_config
+from hmi_testbench.data_gen.symbols import reference_templates
+from hmi_testbench.requirements import Observation, Requirement, RequirementResult, evaluate_stimulus
+from hmi_testbench.spec import LAYOUT, WARNINGS
+from hmi_testbench.visual import SymbolMatcher, TextReader, VisualAnalyzer, VisualResult
+
+
+@dataclass
+class ScenarioOutcome:
+    truth: dict
+    files: ScenarioFiles
+    visual: VisualResult | None = None
+    acoustic: AcousticResult | None = None
+    results: list[RequirementResult] = field(default_factory=list)
+    runtime_s: float = 0.0
+    error: str | None = None
+
+    @property
+    def scenario_id(self) -> str:
+        return self.truth["scenario_id"]
+
+    @property
+    def verdict(self) -> str:
+        if self.error:
+            return "ERROR"
+        if not self.results:
+            return "NO_REQ"
+        return "PASS" if all(r.verdict == "PASS" for r in self.results) else "FAIL"
+
+    @property
+    def failed_checks(self) -> set[str]:
+        return {c for r in self.results for c in r.failed_checks}
+
+    @property
+    def verdict_correct(self) -> bool:
+        return self.verdict == self.truth["expected_verdict"]
+
+    @property
+    def diagnosis_correct(self) -> bool:
+        return self.verdict_correct and self.failed_checks == set(self.truth["expected_failed_checks"])
+
+
+def default_visual_analyzer() -> VisualAnalyzer:
+    return VisualAnalyzer(SymbolMatcher(reference_templates(LAYOUT.symbol_size)), TextReader())
+
+
+def scenario_plan(n: int, seed: int) -> list[ScenarioConfig]:
+    """``n`` randomised scenarios; every block of len(warnings) x len(faults)
+    scenarios covers the full warning/fault matrix in shuffled order."""
+    rng = np.random.default_rng(seed)
+    combos = list(product(WARNINGS, FAULTS))
+    plan: list[ScenarioConfig] = []
+    while len(plan) < n:
+        for idx in rng.permutation(len(combos)):
+            if len(plan) == n:
+                break
+            warning, fault = combos[idx]
+            plan.append(random_config(f"S{len(plan) + 1:03d}", warning, fault, rng))
+    return plan
+
+
+def analyze_scenario(
+    files: ScenarioFiles, requirements: list[Requirement], visual_analyzer: VisualAnalyzer
+) -> ScenarioOutcome:
+    truth = json.loads(files.truth.read_text(encoding="utf-8"))
+    outcome = ScenarioOutcome(truth=truth, files=files)
+    start = time.perf_counter()
+    try:
+        outcome.visual = visual_analyzer.analyze(files.video)
+        outcome.acoustic = analyze_file(files.audio)
+        observation = Observation(outcome.visual.symbol_events, outcome.visual.text_events, outcome.acoustic.events)
+        outcome.results = evaluate_stimulus(requirements, truth["stimulus"], observation)
+    except Exception:  # a bench run must survive one broken scenario and report it
+        outcome.error = traceback.format_exc(limit=3)
+    outcome.runtime_s = time.perf_counter() - start
+    return outcome
+
+
+def run_campaign(
+    configs: list[ScenarioConfig],
+    requirements: list[Requirement],
+    data_dir: Path,
+    on_outcome: Callable[[int, ScenarioOutcome], None] | None = None,
+    visual_analyzer: VisualAnalyzer | None = None,
+) -> list[ScenarioOutcome]:
+    analyzer = visual_analyzer or default_visual_analyzer()
+    outcomes = []
+    for i, cfg in enumerate(configs, 1):
+        outcome = analyze_scenario(generate_scenario(cfg, data_dir), requirements, analyzer)
+        outcomes.append(outcome)
+        if on_outcome:
+            on_outcome(i, outcome)
+    return outcomes
