@@ -9,6 +9,18 @@ the display message, detects and classifies warning chimes, measures
 image-to-sound latency, and produces **requirement-based PASS/FAIL verdicts** with
 a reason for every failure.
 
+<p align="center">
+  <img src="docs/images/example_timeline.png" width="80%" alt="Delayed chime caught by the bench">
+  <br><sub>The bench catches a delayed chime: 763 ms after the warning symbol, limit 200 ms → FAIL with reason</sub>
+</p>
+
+| Result (48 randomized scenarios: 4 warnings × 6 fault conditions) | Value |
+|---|:---:|
+| Correct verdict and diagnosis | **48 / 48** |
+| Missed faults / false alarms | **0 / 0** |
+| Mean chime-latency measurement error | **2.4 ms** |
+| Correct verdicts with vs. without A/V clock calibration | **100 %** vs. 76 % |
+
 Because there is no real cluster here, a generator produces synthetic test
 scenarios (cluster video + cabin audio) with **known ground truth and injected
 faults**. That makes it possible to measure not only verdicts but how
